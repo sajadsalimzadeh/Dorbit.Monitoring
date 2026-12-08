@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light"><title>Dorbit | مرکز مانیتورینگ</title>
+  <link rel="stylesheet" href="/dashboard/assets/dashboard.css">
+  <script src="/dashboard/assets/dashboard.js" defer></script>
+</head>
+<body>
+  <section id="login-view" class="login-view">
+    <div class="login-intro"><span class="brand-mark">D</span><p class="eyebrow">DORBIT / MONITORING</p><h1>نبض ارسال‌ها،<br>در یک نگاه.</h1><p>صف پیام‌ها را ببینید، مسیر ارسال را دنبال کنید و سرویس‌ها را با ورودی دلخواه آزمایش کنید.</p><div class="intro-line"><span class="pulse"></span>صف، مقصدها و سرویس‌های پس‌زمینه</div></div>
+    <div class="login-panel"><form id="login-form" class="login-card"><span class="eyebrow">ورود به مرکز کنترل</span><h2>خوش آمدید</h2><p class="muted">با حساب تعریف‌شده در تنظیمات سرویس وارد شوید.</p>
+      <label for="username">نام کاربری</label><input id="username" name="username" autocomplete="username" dir="ltr" required autofocus>
+      <label for="password">رمز عبور</label><input id="password" name="password" type="password" autocomplete="current-password" dir="ltr" required>
+      <p id="login-error" class="error-text" role="alert"></p><button class="primary" type="submit">ورود به داشبورد</button><small>اطلاعات ورود در بخش Dashboard تنظیمات قرار دارد.</small>
+    </form></div>
+  </section>
+  <div id="app-view" class="app-layout" hidden>
+    <aside class="sidebar"><a href="/dashboard" class="brand"><span class="brand-mark">D</span><div><b>DORBIT</b><small>مرکز مانیتورینگ</small></div></a>
+      <p class="nav-caption">فضای کاری</p><nav aria-label="بخش‌های داشبورد">
+        <button data-tab="overview" class="nav-item active"><span class="nav-icon">◫</span>نمای کلی</button>
+        <button data-tab="tests" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg></span>آزمایش ارسال</button>
+        <button data-tab="queue" class="nav-item"><span class="nav-icon">☷</span>صف و تاریخچه<span id="nav-count" class="nav-count">۰</span></button>
+        <button data-tab="services" class="nav-item"><span class="nav-icon">◷</span>سرویس‌ها</button>
+        <button data-tab="keys" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5"/><path d="m11.5 11.5 9 9M16 16l3-3m0 6 3-3"/></svg></span>کلیدهای API</button>
+      </nav><div class="sidebar-foot"><span class="status-dot"></span>به‌روزرسانی خودکار هر ۳ ثانیه<p>تاریخچهٔ این اجرای برنامه</p></div>
+    </aside>
+    <div class="workspace"><header class="topbar"><div class="breadcrumb">Dorbit <span>/</span> <b id="breadcrumb">نمای کلی</b></div><div class="top-actions"><span id="current-user"></span><button id="logout" class="text-button">خروج از حساب</button></div></header>
+      <main>
+        <div class="page-heading"><div><p class="eyebrow">MONITORING WORKSPACE</p><h1 id="page-title">نمای کلی</h1><p id="page-description" class="muted">وضعیت ارسال پیام‌ها و سرویس‌های شما، همین حالا.</p></div><div class="refresh-group"><span id="connection" class="connection">در حال اتصال…</span><button id="refresh" class="secondary">به‌روزرسانی</button></div></div>
+        <div id="global-error" class="banner danger" role="alert" hidden></div>
+        <section id="tab-overview" class="tab-panel">
+          <div id="stats" class="stats-grid"></div>
+          <div class="overview-grid"><section class="card queue-health"><div class="card-heading"><div><h2>جریان صف</h2><p class="muted">پیام‌های پذیرفته‌شده در این اجرای برنامه</p></div><span class="chip neutral">LIVE</span></div><div id="flow"></div><div class="capacity-label"><span>اشغال صف انتظار</span><strong id="capacity-value"></strong></div><progress id="capacity-bar" value="0" max="100"></progress><p id="queue-note" class="helper"></p></section>
+            <section class="card"><div class="card-heading"><div><h2>مقصدهای ارسال</h2><p class="muted">وضعیت تنظیمات providerها</p></div><button class="text-button" data-open-tab="tests">آزمایش ارسال</button></div><div id="provider-overview"></div></section></div>
+          <section class="card"><div class="card-heading"><div><h2>آخرین فعالیت‌ها</h2><p class="muted">منتظرها، ارسال جاری و آخرین نتیجه‌ها</p></div><button class="text-button" data-open-tab="queue">مشاهدهٔ صف</button></div><div id="recent-table" class="table-scroll"></div></section>
+        </section>
+        <section id="tab-tests" class="tab-panel" hidden>
+          <div class="banner info"><b>ارسال واقعی است.</b> پیام‌های آزمایشی به مقصدهای تنظیم‌شده ارسال می‌شوند و با برچسب «تست» در صف دیده می‌شوند. حتی مقصد غیرفعال را می‌توانید برای تست انتخاب کنید.</div>
+          <div class="test-grid"><section class="card"><div class="section-number">PROVIDERS</div><h2>تست ارسال به مقصدها</h2><p class="muted">عنوان، متن و دادهٔ دلخواه را از مسیر واقعی صف ارسال کنید.</p>
+            <form id="provider-form"><fieldset><legend>مقصدهای تست</legend><div id="provider-options" class="provider-options"></div></fieldset><label for="test-title">عنوان پیام</label><input id="test-title" value="تست ارسال Dorbit" required maxlength="500"><label for="test-message">متن پیام</label><textarea id="test-message" rows="3" required maxlength="4000">این یک پیام آزمایشی از داشبورد مانیتورینگ است.</textarea><label for="test-data">دادهٔ JSON <span class="muted">(اختیاری)</span></label><textarea id="test-data" class="code" dir="ltr" rows="3">{"test": true, "origin": "dashboard"}</textarea><button type="submit" class="primary">ارسال واقعی به مقصدهای انتخاب‌شده</button><div id="provider-result" class="form-result" role="status" aria-live="polite"></div></form>
+          </section><section class="card"><div class="section-number">GRAFANA</div><h2>تست هشدار Grafana</h2><p class="muted">payload نمونه را تغییر دهید؛ استخراج متن و routing مثل ورودی Grafana انجام می‌شود.</p><form id="grafana-form"><label for="grafana-payload">محتوای هشدار</label><textarea id="grafana-payload" class="code" dir="ltr" rows="14" required></textarea><p id="grafana-targets" class="helper"></p><button type="submit" class="primary">ارسال واقعی هشدار نمونه</button><div id="grafana-result" class="form-result" role="status" aria-live="polite"></div></form></section></div>
+          <section class="card credit-card"><div><div class="section-number">MELIPAYAMAK CREDIT</div><h2>آزمایش اعتبار و یادآوری</h2><p class="muted">اعتبار دلخواه وارد کنید؛ به API ملی‌پیامک درخواستی فرستاده نمی‌شود. اگر منطق هشدار اجازه بدهد، ارسال به مقصدها واقعی است.</p></div><form id="credit-form"><div class="credit-fields"><div><label for="credit-check">بررسی موردنظر</label><select id="credit-check" required></select></div><div><label for="credit-value">اعتبار ساختگی (تعداد پیامک)</label><input id="credit-value" type="number" min="0" step="0.01" value="150" required></div><div><label for="credit-advance">جلو بردن ساعت تست (دقیقه)</label><input id="credit-advance" type="number" min="0" max="525600" value="0" required></div></div><p id="credit-settings" class="helper"></p><div class="credit-actions"><label class="check-label"><input id="credit-reset" type="checkbox">شروع سناریوی جدید و پاک‌کردن یادآوری تست</label><button type="submit" class="primary">بررسی اعتبار ساختگی</button></div><div id="credit-result" class="form-result" role="status" aria-live="polite"></div></form><div class="scenario-guide"><b>سناریوی پیشنهادی</b><span>۱۵۰: هشدار اولیه</span><span>۱۵۰ دوباره: جلوگیری از تکرار</span><span>جلو بردن زمان: یادآوری</span><span>۳۰۰ سپس ۱۵۰: افت مجدد</span></div></section>
+          <section class="card log-card"><div class="section-number">SERILOG / SEQ</div><h2>تست مسیر لاگ</h2><p class="muted">یک رویداد با شناسهٔ یکتا تولید کنید و شناسه را در کنسول، فایل روزانه یا Seq جستجو کنید.</p><p id="log-targets" class="helper"></p><form id="log-form"><label for="log-level">سطح رویداد</label><select id="log-level"><option value="Warning">Warning</option><option value="Error">Error</option><option value="LifecycleInformation">Information سرویس</option></select><button type="submit" class="primary">تولید لاگ آزمایشی</button><div id="log-result" class="form-result" role="status" aria-live="polite"></div></form></section>
+        </section>
+        <section id="tab-queue" class="tab-panel" hidden><section class="card"><div class="card-heading"><div><h2>صف و تاریخچهٔ ارسال</h2><p id="history-note" class="muted"></p></div><span id="visible-count" class="chip neutral"></span></div><div class="filters"><label class="search-label" for="queue-search">جستجو<input id="queue-search" placeholder="عنوان، شناسه یا منبع پیام…" type="search"></label><label for="queue-filter">وضعیت<select id="queue-filter"><option value="all">همهٔ وضعیت‌ها</option><option value="Queued">منتظر ارسال</option><option value="Processing">در حال ارسال</option><option value="Delivered">موفق</option><option value="Failed">ناموفق</option><option value="PartialFailure">موفقیت جزئی</option><option value="Interrupted">متوقف‌شده</option></select></label></div><div id="queue-table" class="table-scroll"></div><div class="pagination"><button id="previous-page" class="secondary">صفحهٔ قبل</button><span id="page-indicator"></span><button id="next-page" class="secondary">صفحهٔ بعد</button></div></section></section>
+        <section id="tab-services" class="tab-panel" hidden><div class="banner info">interval، timeout، threshold و مقصدها از تنظیمات سرویس خوانده می‌شوند. تغییر تنظیمات با ری‌استارت برنامه اعمال می‌شود.</div><div id="services-list" class="services-grid"></div></section>
+        <section id="tab-keys" class="tab-panel" hidden><section class="card"><h2>مدیریت ApiKey</h2><p class="muted">توکن فقط هنگام ساخت نمایش داده می‌شود. آن را برای استفاده به‌عنوان Bearer کپی کنید.</p>
+          <form id="key-form"><label for="key-name">نام کلید</label><input id="key-name" required maxlength="200" placeholder="grafana"><label for="key-permissions">مجوزها (با کاما جدا کنید)</label><input id="key-permissions" value="ingest" required dir="ltr" aria-describedby="key-permissions-hint"><p id="key-permissions-hint" class="helper">مجوز موجود: <code dir="ltr">ingest</code> برای ارسال هشدار از API و Grafana.</p><label for="key-days">اعتبار به روز</label><input id="key-days" type="number" min="1" max="3650" value="365" required><button type="submit" class="primary">ساخت ApiKey</button><div id="key-result" class="form-result" role="status"></div><div id="key-token-row" class="key-token-row" hidden><input id="key-token" class="code" dir="ltr" readonly aria-label="توکن جدید"><button id="copy-key-token" class="secondary" type="button">کپی توکن</button></div></form>
+          <div id="keys-list" class="table-scroll"></div>
+        </section></section>
+        <footer class="page-footer"><span>DORBIT MONITORING</span><span id="updated-at">هنوز به‌روزرسانی نشده</span></footer>
+      </main>
+    </div>
+  </div>
+  <dialog id="detail-dialog"><div class="dialog-header"><div><p class="eyebrow">MESSAGE INSPECTOR</p><h2>جزئیات پیام</h2></div><button id="close-detail" class="secondary">بستن</button></div><div id="detail-content"></div></dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>
