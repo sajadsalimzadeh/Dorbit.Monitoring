@@ -17,7 +17,7 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
-    <ProjectReference Include="../../src/Dorbit.Monitoring/Dorbit.Monitoring.csproj" />
+    <ProjectReference Include="../../src/backend/Dorbit.Monitoring.csproj" />
   </ItemGroup>
 
 </Project>

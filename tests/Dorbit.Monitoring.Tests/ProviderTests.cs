@@ -6,6 +6,16 @@ namespace Dorbit.Monitoring.Tests;
 public class ProviderTests
 {
     [Fact]
+    public void HtmlTemplatesEscapePayloadsWithoutInterpretingInsertedTemplates()
+    {
+        var notification = RoutingTests.Message("email") with { Title = "<script>alert(1)</script>", Message = "{{title}}", Data = JsonSerializer.SerializeToElement(new { text = "<img>" }) };
+        var rendered = NotificationTemplate.RenderHtml("<b>{{title}}</b> {{message}} {{data}}", notification);
+        Assert.Contains("<b>&lt;script&gt;", rendered);
+        Assert.DoesNotContain("<script>", rendered);
+        Assert.DoesNotContain("<img>", rendered);
+        Assert.Contains("{{title}}", rendered);
+    }
+    [Fact]
     public async Task HttpSendsCustomHeadersAndJsonBody_WithStructuredGrafanaDataAndEscapedText()
     {
         var factory = new CaptureHttp();

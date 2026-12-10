@@ -88,6 +88,7 @@ public class ApiTests
         {
             builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(new Dictionary<string, string?>
             {
+                ["Users:StoragePath"] = Path.Combine(Path.GetTempPath(), "dorbit-tests", Guid.NewGuid() + ".db"),
                 ["ApiKeys:StoragePath"] = Path.Combine(Path.GetTempPath(), "dorbit-tests", Guid.NewGuid() + ".json"),
                 ["Jwt:SigningKey"] = Secret, ["Jwt:Issuer"] = "test-issuer", ["Jwt:Audience"] = "test-audience",
                 ["Providers:0:Enabled"] = "true", ["Providers:1:Enabled"] = "true",

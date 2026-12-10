@@ -8,3 +8,10 @@ TestResults/
 artifacts/
 **/logs/
 **/data/
+**/node_modules/
+src/frontend/dist/
+src/frontend/coverage/
+src/frontend/playwright-report/
+src/frontend/test-results/
+
+src/backend/wwwroot/

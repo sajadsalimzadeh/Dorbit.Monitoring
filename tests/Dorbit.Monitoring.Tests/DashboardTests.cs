@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -11,7 +12,7 @@ using Serilog.Events;
 
 namespace Dorbit.Monitoring.Tests;
 
-public class DashboardTests
+public partial class DashboardTests
 {
     [Theory]
     [InlineData("Warning", LogEventLevel.Warning)]
@@ -31,7 +32,7 @@ public class DashboardTests
     }
 
     [Fact]
-    public async Task LoginRequiresConfiguredCredentials_AndCookieCannotIngestAlerts()
+    public async Task LoginRequiresDatabaseCredentials_AndCookieCannotIngestAlerts()
     {
         await using var factory = new DashboardFactory();
         using var client = factory.CreateClient();
@@ -58,19 +59,42 @@ public class DashboardTests
     }
 
     [Fact]
-    public async Task UnconfiguredPasswordDisablesLogin_AndAssetsAreIncluded()
+    public async Task FirstLoginRequiresPasswordChange_AndFrontendIsServedFromWwwroot()
     {
-        await using var factory = new DashboardFactory { Configured = false };
+        await using var factory = new DashboardFactory { BootstrapOnly = true };
         using var client = factory.CreateClient();
         var html = await client.GetStringAsync("/dashboard");
         Assert.Contains("lang=\"fa\"", html);
-        Assert.Contains("/dashboard/assets/dashboard.js", html);
-        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/dashboard/assets/dashboard.js")).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/dashboard/assets/dashboard.css")).StatusCode);
+        var assets = System.Text.RegularExpressions.Regex.Matches(html, @"/dashboard/assets/index-[a-zA-Z0-9_-]+\.(?:js|css)");
+        Assert.Equal(2, assets.Count);
+        foreach (System.Text.RegularExpressions.Match asset in assets)
+            Assert.Equal(HttpStatusCode.OK, (await client.GetAsync(asset.Value)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/dashboard/Vazirmatn.woff2")).StatusCode);
+        foreach (var route in new[] { "login", "password", "overview", "queue", "services", "tests", "keys", "users", "roles" })
+            Assert.Equal(html, await client.GetStringAsync("/dashboard/" + route));
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/dashboard/assets/missing.js")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/dashboard/assets/nested/missing.js")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/dashboard/assets/secrets.json")).StatusCode);
         await SetCsrf(client);
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await client.PostAsJsonAsync("/api/dashboard/login",
-            new { username = "operator", password = "" })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync("/api/dashboard/login",
+            new { username = "admin", password = "admin" })).StatusCode);
+        await SetCsrf(client);
+        var session = await client.GetFromJsonAsync<JsonElement>("/api/dashboard/session");
+        Assert.True(session.GetProperty("mustChangePassword").GetBoolean());
+        foreach (var route in new[] { "/state", "/api-keys", "/users", "/roles" })
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/dashboard" + route)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync("/api/dashboard/test/log", new { level = "Warning" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/api/dashboard/password", new { currentPassword = "admin", newPassword = "short" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/api/dashboard/password", new { currentPassword = "wrong", newPassword = DashboardFactory.Password })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync("/api/dashboard/password", new { currentPassword = "admin", newPassword = DashboardFactory.Password })).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/dashboard/state")).StatusCode);
+        await SetCsrf(client);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync("/api/dashboard/login", new { username = "admin", password = "admin" })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync("/api/dashboard/login", new { username = "admin", password = DashboardFactory.Password })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/dashboard/state")).StatusCode);
+        var reloaded = new UserStore(factory.Services.GetRequiredService<IConfiguration>(), factory.Services.GetRequiredService<Microsoft.Extensions.Hosting.IHostEnvironment>());
+        Assert.False(reloaded.Authenticate("admin", DashboardFactory.Password)!.MustChangePassword);
+        Assert.Null(reloaded.Authenticate("admin", "admin"));
     }
 
     [Fact]
@@ -171,6 +195,230 @@ public class DashboardTests
         Assert.DoesNotContain(token, list);
     }
 
+    [Fact]
+    public async Task PageAndOperationPermissionsAreEnforcedByApi_AndRoleChangesApplyToExistingSession()
+    {
+        await using var factory = new DashboardFactory();
+        using var admin = factory.CreateClient();
+        await Login(admin);
+        var store = factory.Services.GetRequiredService<UserStore>();
+        store.SaveRole(null, new("Viewer", ["queue.view"]));
+        var role = store.Roles().Single(r => r.Name == "Viewer");
+        store.SaveUser(null, new("viewer", role.Id, true, DashboardFactory.Password), 1);
+        var user = store.Users().Single(u => u.Username == "viewer");
+        Assert.True(store.ChangePassword(user.Id, store.Get(user.Id)!.Stamp, new(DashboardFactory.Password, "viewer-permanent-password")));
+        using var viewer = factory.CreateClient();
+        await SetCsrf(viewer);
+        Assert.Equal(HttpStatusCode.OK, (await viewer.PostAsJsonAsync("/api/dashboard/login", new { username = "viewer", password = "viewer-permanent-password" })).StatusCode);
+        await SetCsrf(viewer);
+        Assert.Equal(HttpStatusCode.OK, (await viewer.GetAsync("/api/dashboard/state?page=queue")).StatusCode);
+        foreach (var route in new[] { "/state", "/state?page=services", "/state?page=tests", "/state?page=users", "/api-keys", "/users", "/roles" })
+            Assert.Equal(HttpStatusCode.Forbidden, (await viewer.GetAsync("/api/dashboard" + route)).StatusCode);
+        foreach (var route in new[] { "/test/log", "/test/providers", "/test/grafana", "/test/credit", "/api-keys", "/api-keys/id/revoke", "/users", $"/users/{user.Id}", $"/users/{user.Id}/reset-password", "/roles", $"/roles/{role.Id}" })
+            Assert.Equal(HttpStatusCode.Forbidden, (await viewer.PostAsJsonAsync("/api/dashboard" + route, new { })).StatusCode);
+
+        // A view permission does not imply the permission to perform an operation.
+        Assert.Equal(HttpStatusCode.OK, (await admin.PostAsJsonAsync($"/api/dashboard/roles/{role.Id}", new { name = "Viewer", permissions = new[] { "tests.view", "services.view" } })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await viewer.GetAsync("/api/dashboard/state?page=queue")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await viewer.GetAsync("/api/dashboard/state?page=services")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await viewer.PostAsJsonAsync("/api/dashboard/test/log", new { level = "Warning" })).StatusCode);
+        var services = await viewer.GetFromJsonAsync<JsonElement>("/api/dashboard/state?page=services");
+        Assert.Equal(JsonValueKind.Null, services.GetProperty("queue").ValueKind);
+        Assert.Equal(JsonValueKind.Null, services.GetProperty("providers").ValueKind);
+
+        store.SaveRole(role.Id, new("Viewer", ["tests.view", "tests.log"]));
+        Assert.Equal(HttpStatusCode.OK, (await viewer.PostAsJsonAsync("/api/dashboard/test/log", new { level = "Warning" })).StatusCode);
+        // Deactivation invalidates the cookie immediately.
+        Assert.Equal(HttpStatusCode.OK, (await admin.PostAsJsonAsync($"/api/dashboard/users/{user.Id}", new { username = "viewer", roleId = role.Id, enabled = false })).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await viewer.GetAsync("/api/dashboard/state?page=tests")).StatusCode);
+    }
+
+    [Fact]
+    public async Task ManagementRejectsForgeryAndInvalidInput_AndResetInvalidatesAllSessions()
+    {
+        await using var factory = new DashboardFactory();
+        using var admin = factory.CreateClient();
+        await Login(admin);
+        var store = factory.Services.GetRequiredService<UserStore>();
+        foreach (var route in new[] { "/users", "/users/1", "/users/1/reset-password", "/roles", "/roles/1", "/password" })
+        {
+            admin.DefaultRequestHeaders.Remove("X-CSRF-TOKEN");
+            Assert.Equal(HttpStatusCode.BadRequest, (await admin.PostAsJsonAsync("/api/dashboard" + route, new { })).StatusCode);
+            await SetCsrf(admin);
+        }
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.PostAsJsonAsync("/api/dashboard/roles/1", new { name = "Weakened", permissions = Array.Empty<string>() })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.PostAsJsonAsync("/api/dashboard/roles", new { name = "Invalid", permissions = new[] { "users.manage" } })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.PostAsJsonAsync("/api/dashboard/roles", new { name = "Invalid", permissions = new[] { "invented.view" } })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.PostAsJsonAsync("/api/dashboard/users/1", new { username = "operator", roleId = 1, enabled = false })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.PostAsJsonAsync("/api/dashboard/users", new { username = "operator", roleId = 1, enabled = true, password = DashboardFactory.Password })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.PostAsJsonAsync("/api/dashboard/users", new { username = "<script>alert(1)</script>", roleId = 1, enabled = true, password = DashboardFactory.Password })).StatusCode);
+        // User-controlled SQL syntax remains data, including in Unicode role names.
+        const string roleName = "ناظر ';DROP TABLE Users;--<img src=x onerror=alert(1)>";
+        Assert.Equal(HttpStatusCode.OK, (await admin.PostAsJsonAsync("/api/dashboard/roles", new { name = roleName, permissions = new[] { "overview.view" } })).StatusCode);
+        Assert.Single(store.Users());
+        var role = store.Roles().Single(r => r.Name == roleName);
+        // Overview access exposes counters, not message content from the queue page.
+        await factory.Services.GetRequiredService<NotificationPublisher>().PublishAsync("test", "private-title", "private-body", null, ["http"], CancellationToken.None);
+        Assert.Equal(HttpStatusCode.OK, (await admin.PostAsJsonAsync("/api/dashboard/users", new { username = "reader", roleId = role.Id, enabled = true, password = DashboardFactory.Password })).StatusCode);
+        var user = store.Users().Single(u => u.Username == "reader");
+        Assert.True(store.ChangePassword(user.Id, store.Get(user.Id)!.Stamp, new(DashboardFactory.Password, "reader-permanent-password")));
+        using var reader = factory.CreateClient();
+        await SetCsrf(reader);
+        Assert.Equal(HttpStatusCode.OK, (await reader.PostAsJsonAsync("/api/dashboard/login", new { username = "reader", password = "reader-permanent-password" })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await reader.GetAsync("/api/dashboard/state")).StatusCode);
+        var overview = await reader.GetFromJsonAsync<JsonElement>("/api/dashboard/state");
+        Assert.Empty(overview.GetProperty("queue").GetProperty("items").EnumerateArray());
+        Assert.DoesNotContain("private-body", overview.GetRawText());
+        Assert.Equal(HttpStatusCode.OK, (await admin.PostAsJsonAsync($"/api/dashboard/users/{user.Id}/reset-password", new { password = "temporary-password-123" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await reader.GetAsync("/api/dashboard/state")).StatusCode);
+        await SetCsrf(reader);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await reader.PostAsJsonAsync("/api/dashboard/login", new { username = "reader", password = "reader-permanent-password" })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await reader.PostAsJsonAsync("/api/dashboard/login", new { username = "reader", password = "temporary-password-123" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await reader.GetAsync("/api/dashboard/state")).StatusCode);
+        Assert.True((await reader.GetFromJsonAsync<JsonElement>("/api/dashboard/session")).GetProperty("mustChangePassword").GetBoolean());
+        var response = await admin.GetAsync("/api/dashboard/users");
+        var json = await response.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("passwordHash", json, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("stamp", json, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(DashboardFactory.Password, json);
+        Assert.Equal("nosniff", response.Headers.GetValues("X-Content-Type-Options").Single());
+        Assert.Contains("frame-ancestors 'none'", response.Headers.GetValues("Content-Security-Policy").Single());
+    }
+
+    [Fact]
+    public async Task PasswordChangeRevokesOtherCookies_AndFailuresDoNotLockAccount()
+    {
+        await using var factory = new DashboardFactory();
+        using var first = factory.CreateClient();
+        using var second = factory.CreateClient();
+        await Login(first); await Login(second);
+        Assert.Equal(HttpStatusCode.OK, (await first.PostAsJsonAsync("/api/dashboard/password", new { currentPassword = DashboardFactory.Password, newPassword = "changed-permanent-password" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await second.GetAsync("/api/dashboard/state")).StatusCode);
+        var store = factory.Services.GetRequiredService<UserStore>();
+        for (var i = 0; i < 10; i++) Assert.Null(store.Authenticate("operator", "wrong"));
+        Assert.NotNull(store.Authenticate("operator", "changed-permanent-password", "192.0.2.2"));
+        var reloaded = new UserStore(factory.Services.GetRequiredService<IConfiguration>(), factory.Services.GetRequiredService<Microsoft.Extensions.Hosting.IHostEnvironment>());
+        Assert.Null(reloaded.Authenticate("operator", "changed-permanent-password"));
+        Assert.NotNull(reloaded.Authenticate("operator", "changed-permanent-password", "192.0.2.2"));
+        // An administrative reset changes the password without removing the attacker's IP ban.
+        reloaded.ResetPassword(1, "reset-unlocks-password");
+        Assert.Null(reloaded.Authenticate("operator", "reset-unlocks-password"));
+        Assert.True(reloaded.Authenticate("operator", "reset-unlocks-password", "192.0.2.2")!.MustChangePassword);
+        Assert.Null(reloaded.Authenticate("admin", "admin"));
+    }
+
+    [Fact]
+    public async Task LoginBanIsPerIpAcrossUsernames_PersistsAndExpires_WithoutBlockingVictim()
+    {
+        await using var factory = new DashboardFactory();
+        using var attacker = factory.CreateClient();
+        using var victim = factory.CreateClient();
+        attacker.DefaultRequestHeaders.Add("X-Test-Peer", "192.0.2.1");
+        victim.DefaultRequestHeaders.Add("X-Test-Peer", "192.0.2.2");
+        await SetCsrf(attacker); await SetCsrf(victim);
+        for (var i = 0; i < 10; i++)
+        {
+            var response = await attacker.PostAsJsonAsync("/api/dashboard/login",
+                new { username = i % 2 == 0 ? "operator" : "nonexistent", password = "wrong" });
+            Assert.Equal(i == 9 ? HttpStatusCode.TooManyRequests : HttpStatusCode.Unauthorized, response.StatusCode);
+        }
+        // An untrusted sender cannot escape the ban by spoofing forwarded headers or IPv4-mapped IPv6.
+        attacker.DefaultRequestHeaders.Add("X-Forwarded-For", "198.51.100.10");
+        attacker.DefaultRequestHeaders.Remove("X-Test-Peer");
+        attacker.DefaultRequestHeaders.Add("X-Test-Peer", "::ffff:192.0.2.1");
+        var blocked = await attacker.PostAsJsonAsync("/api/dashboard/login",
+            new { username = "operator", password = DashboardFactory.Password });
+        Assert.Equal(HttpStatusCode.TooManyRequests, blocked.StatusCode);
+        Assert.Equal(TimeSpan.FromMinutes(30), blocked.Headers.RetryAfter!.Delta);
+        await Login(victim);
+        var reloaded = new UserStore(factory.Services.GetRequiredService<IConfiguration>(),
+            factory.Services.GetRequiredService<Microsoft.Extensions.Hosting.IHostEnvironment>(), factory.Clock);
+        Assert.Null(reloaded.Authenticate("operator", DashboardFactory.Password, "192.0.2.1"));
+        Assert.NotNull(reloaded.Authenticate("operator", DashboardFactory.Password, "192.0.2.3"));
+        factory.Clock.Now += TimeSpan.FromMinutes(30);
+        Assert.Equal(HttpStatusCode.OK, (await attacker.PostAsJsonAsync("/api/dashboard/login",
+            new { username = "operator", password = DashboardFactory.Password })).StatusCode);
+    }
+
+    [Fact]
+    public async Task TrustedProxySeparatesForwardedClientIps()
+    {
+        await using var factory = new DashboardFactory();
+        using var attacker = factory.CreateClient();
+        using var victim = factory.CreateClient();
+        foreach (var client in new[] { attacker, victim }) client.DefaultRequestHeaders.Add("X-Test-Peer", "127.0.0.1");
+        attacker.DefaultRequestHeaders.Add("X-Forwarded-For", "192.0.2.10");
+        victim.DefaultRequestHeaders.Add("X-Forwarded-For", "192.0.2.11");
+        await SetCsrf(attacker); await SetCsrf(victim);
+        for (var i = 0; i < 10; i++)
+            await attacker.PostAsJsonAsync("/api/dashboard/login", new { username = "operator", password = "wrong" });
+        Assert.Equal(HttpStatusCode.TooManyRequests, (await attacker.PostAsJsonAsync("/api/dashboard/login",
+            new { username = "operator", password = DashboardFactory.Password })).StatusCode);
+        await Login(victim);
+    }
+
+    [Fact]
+    public async Task ConfiguredBanCountsConcurrentFailures_AndBlockedRequestsDoNotExtendIt()
+    {
+        await using var factory = new DashboardFactory();
+        var config = new ConfigurationBuilder().AddConfiguration(factory.Services.GetRequiredService<IConfiguration>())
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Dashboard:LoginProtection:MaxFailedAttempts"] = "2",
+                ["Dashboard:LoginProtection:BanDuration"] = "00:00:30"
+            }).Build();
+        var store = new UserStore(config, factory.Services.GetRequiredService<Microsoft.Extensions.Hosting.IHostEnvironment>(), factory.Clock);
+        await Task.WhenAll(Enumerable.Range(0, 6).Select(i => Task.Run(() =>
+            Assert.Null(store.Authenticate("unknown" + i, "wrong", "192.0.2.20")))));
+        Assert.Equal(30, store.LoginRetryAfter("192.0.2.20"));
+        factory.Clock.Now += TimeSpan.FromSeconds(29);
+        Assert.Null(store.Authenticate("operator", DashboardFactory.Password, "192.0.2.20"));
+        Assert.Equal(1, store.LoginRetryAfter("192.0.2.20"));
+        factory.Clock.Now += TimeSpan.FromSeconds(1);
+        Assert.NotNull(store.Authenticate("operator", DashboardFactory.Password, "192.0.2.20"));
+    }
+
+    [Fact]
+    public async Task BackendRunsWithoutFrontendBuild_AndCorsAllowsOnlyConfiguredOrigins()
+    {
+        await using var factory = new DashboardFactory { ServeFrontend = false };
+        using var client = factory.CreateClient();
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/health")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/dashboard/users")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/dashboard/session")).StatusCode);
+        using var allowed = new HttpRequestMessage(HttpMethod.Options, "/api/dashboard/login");
+        allowed.Headers.Add("Origin", "http://localhost:5173");
+        allowed.Headers.Add("Access-Control-Request-Method", "POST");
+        allowed.Headers.Add("Access-Control-Request-Headers", "content-type,x-csrf-token");
+        var response = await client.SendAsync(allowed);
+        Assert.Equal("http://localhost:5173", response.Headers.GetValues("Access-Control-Allow-Origin").Single());
+        Assert.Equal("true", response.Headers.GetValues("Access-Control-Allow-Credentials").Single());
+        using var denied = new HttpRequestMessage(HttpMethod.Options, "/api/dashboard/login");
+        denied.Headers.Add("Origin", "https://untrusted.example");
+        denied.Headers.Add("Access-Control-Request-Method", "POST");
+        Assert.False((await client.SendAsync(denied)).Headers.Contains("Access-Control-Allow-Origin"));
+    }
+
+    [Fact]
+    public async Task PublicRuntimeSettingsAreUncached_AndCspAllowsOnlyTheConfiguredApiOrigin()
+    {
+        await using var factory = new DashboardFactory();
+        using var client = factory.CreateClient();
+        File.WriteAllText(Path.Combine(factory.FrontendRoot, "localhost.appsettings.json"), "{\"ApiBaseUrl\":\"https://api.example.com/gateway\"}");
+        var config = await client.GetAsync("/dashboard/localhost.appsettings.json");
+        Assert.Equal(HttpStatusCode.OK, config.StatusCode);
+        Assert.Contains("no-store", config.Headers.CacheControl!.ToString());
+        Assert.Contains("connect-src 'self' https://api.example.com;", (await client.GetAsync("/dashboard/users")).Headers.GetValues("Content-Security-Policy").Single());
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/dashboard/missing.example.com.appsettings.json")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/dashboard/appsettings.json")).StatusCode);
+        foreach (var invalidSettings in new[] { "not JSON", "[]" })
+        {
+            File.WriteAllText(Path.Combine(factory.FrontendRoot, "localhost.appsettings.json"), invalidSettings);
+            Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/health")).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/dashboard/session")).StatusCode);
+        }
+    }
+
     private static async Task SetCsrf(HttpClient client)
     {
         var session = await client.GetFromJsonAsync<JsonElement>("/api/dashboard/session");
@@ -198,15 +446,33 @@ public class DashboardTests
     private sealed class DashboardFactory : WebApplicationFactory<Program>
     {
         public const string Password = "test-only-password-4A6c9e-not-for-deployment";
-        public bool Configured { get; init; } = true;
+        public bool BootstrapOnly { get; init; }
+        public string DatabasePath { get; } = Path.Combine(Path.GetTempPath(), "dorbit-tests", Guid.NewGuid() + ".db");
+        public bool ServeFrontend { get; init; } = true;
+        public string FrontendRoot { get; } = Path.Combine(Path.GetTempPath(), "dorbit-tests", Guid.NewGuid().ToString());
         public TestTransport Transport { get; } = new();
         public CaptureLogs Logs { get; } = new();
+        public TestClock Clock { get; } = new();
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
+            if (ServeFrontend)
+            {
+                Directory.CreateDirectory(Path.Combine(FrontendRoot, "assets"));
+                File.WriteAllText(Path.Combine(FrontendRoot, "index.html"), """
+                    <!doctype html><html lang="fa"><head><script type="module" src="/dashboard/assets/index-test.js"></script><link rel="stylesheet" href="/dashboard/assets/index-test.css"></head><body><div id="root"></div></body></html>
+                    """);
+                File.WriteAllText(Path.Combine(FrontendRoot, "assets", "index-test.js"), "// independent frontend fixture");
+                File.WriteAllText(Path.Combine(FrontendRoot, "assets", "index-test.css"), "body{margin:0}");
+                File.WriteAllText(Path.Combine(FrontendRoot, "Vazirmatn.woff2"), "font-fixture");
+                File.WriteAllText(Path.Combine(FrontendRoot, "default.appsettings.json"), "{\"ApiBaseUrl\":\"\"}");
+            }
+            builder.UseWebRoot(FrontendRoot);
             builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ApiKeys:StoragePath"] = Path.Combine(Path.GetTempPath(), "dorbit-tests", Guid.NewGuid() + ".json"),
-                ["Dashboard:Username"] = "operator", ["Dashboard:Password"] = Configured ? Password : "",
+                ["Users:StoragePath"] = DatabasePath,
+                ["Jwt:SigningKey"] = "test-signing-key-only-not-for-deployment-123456789",
+                ["Dashboard:Username"] = "ignored", ["Dashboard:Password"] = "ignored",
                 ["Providers:0:Retry:MaxAttempts"] = "2", ["Providers:0:Retry:Delay"] = "00:00:00",
                 ["Providers:0:Settings:Url"] = "https://test-http.example/alerts",
                 ["Providers:1:Enabled"] = "false", ["Providers:1:Retry:Delay"] = "00:00:00",
@@ -216,6 +482,20 @@ public class DashboardTests
             }));
             builder.ConfigureServices(services =>
             {
+                services.AddDataProtection().UseEphemeralDataProtectionProvider();
+                services.AddSingleton<IStartupFilter, TestPeerStartupFilter>();
+                services.AddSingleton<TimeProvider>(Clock);
+                services.AddSingleton<UserStore>(provider =>
+                {
+                    var store = new UserStore(provider.GetRequiredService<IConfiguration>(), provider.GetRequiredService<Microsoft.Extensions.Hosting.IHostEnvironment>(), Clock);
+                    if (!BootstrapOnly)
+                    {
+                        var admin = store.Get(1)!;
+                        store.ChangePassword(1, admin.Stamp, new("admin", Password));
+                        store.SaveUser(1, new("operator", 1, true, null), 1);
+                    }
+                    return store;
+                });
                 services.AddSingleton<ILogEventSink>(Logs);
                 services.AddHttpClient("notifications").ConfigurePrimaryHttpMessageHandler(() => Transport);
                 services.AddHttpClient("melipayamak").ConfigurePrimaryHttpMessageHandler(() => Transport);
@@ -225,6 +505,25 @@ public class DashboardTests
                 services.AddScoped<INotificationProvider>(_ => new FailingEmail());
             });
         }
+    }
+    private sealed class TestClock : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = DateTimeOffset.UtcNow;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private sealed class TestPeerStartupFilter : IStartupFilter
+    {
+        public Action<Microsoft.AspNetCore.Builder.IApplicationBuilder> Configure(Action<Microsoft.AspNetCore.Builder.IApplicationBuilder> next) => app =>
+        {
+            Microsoft.AspNetCore.Builder.UseExtensions.Use(app, async (context, nextRequest) =>
+            {
+                if (IPAddress.TryParse(context.Request.Headers["X-Test-Peer"].ToString(), out var peer))
+                    context.Connection.RemoteIpAddress = peer;
+                await nextRequest(context);
+            });
+            next(app);
+        };
     }
     private sealed class FailingEmail : INotificationProvider
     {

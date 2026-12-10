@@ -3,7 +3,10 @@ using System.Text.Json;
 namespace Dorbit.Monitoring;
 
 public sealed record ApiKeyRecord(string Id, string Name, string[] Permissions, DateTime CreatedAt,
-    DateTime ExpiresAt, DateTime? RevokedAt);
+    DateTime? ExpiresAt, DateTime? RevokedAt, DateTime LastSeen, long? UserId)
+{
+    public bool Active { get; init; }
+}
 
 public sealed class ApiKeyStore(IConfiguration config, IHostEnvironment environment)
 {
@@ -22,14 +25,29 @@ public sealed class ApiKeyStore(IConfiguration config, IHostEnvironment environm
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
-    public ApiKeyRecord[] List() { lock (gate) return Read().OrderByDescending(x => x.CreatedAt).ToArray(); }
+    public ApiKeyRecord[] List()
+    {
+        lock (gate) return Read().OrderByDescending(x => x.CreatedAt).Select(record => record with
+        {
+            Active = record.RevokedAt is null && (record.ExpiresAt is null || record.ExpiresAt > DateTime.UtcNow) &&
+                record.LastSeen > DateTime.UtcNow - config.GetValue("Security:IdleTimeout", TimeSpan.FromMinutes(30))
+        }).ToArray();
+    }
     public void Add(ApiKeyRecord record)
     {
         lock (gate) { var records = Read(); records.Add(record); Save(records); }
     }
     public bool IsActive(string? id)
     {
-        lock (gate) return Read().Any(x => x.Id == id && x.RevokedAt is null && x.ExpiresAt > DateTime.UtcNow);
+        lock (gate)
+        {
+            var records = Read(); var index = records.FindIndex(x => x.Id == id);
+            if (index < 0) return false;
+            var record = records[index]; var now = DateTime.UtcNow;
+            if (record.RevokedAt is not null || record.ExpiresAt <= now ||
+                record.LastSeen <= now - config.GetValue("Security:IdleTimeout", TimeSpan.FromMinutes(30))) return false;
+            records[index] = record with { LastSeen = now }; Save(records); return true;
+        }
     }
     public bool Revoke(string id)
     {

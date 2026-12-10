@@ -1,6 +1,6 @@
 <Solution>
   <Folder Name="/src/">
-    <Project Path="src/Dorbit.Monitoring/Dorbit.Monitoring.csproj" />
+    <Project Path="src/backend/Dorbit.Monitoring.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Dorbit.Monitoring.Tests/Dorbit.Monitoring.Tests.csproj" />

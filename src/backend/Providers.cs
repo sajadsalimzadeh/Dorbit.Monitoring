@@ -57,23 +57,31 @@ public sealed class SlackNotificationProvider(IHttpClientFactory clients) : INot
 public sealed class EmailNotificationProvider : INotificationProvider
 {
     public string Type => "email";
-    public async Task SendAsync(Notification notification, IConfiguration settings, CancellationToken cancellationToken)
+    public Task SendAsync(Notification notification, IConfiguration settings, CancellationToken cancellationToken)
     {
         var options = settings.Get<EmailProviderOptions>() ?? new();
-        var mail = new MimeMessage();
+        var body = options.IsHtml ? NotificationTemplate.RenderHtml(options.BodyTemplate, notification)
+            : NotificationTemplate.RenderText(options.BodyTemplate, notification);
+        return SmtpDelivery.SendAsync(options, options.To, NotificationTemplate.RenderText(options.SubjectTemplate, notification),
+            body, options.IsHtml, cancellationToken);
+    }
+}
+public static class SmtpDelivery
+{
+    public static async Task SendAsync(EmailProviderOptions options, IEnumerable<string> recipients, string subject,
+        string body, bool isHtml, CancellationToken ct)
+    {
+        using var mail = new MimeMessage();
         mail.From.Add(MailboxAddress.Parse(options.From));
-        foreach (var address in options.To) mail.To.Add(MailboxAddress.Parse(address));
-        mail.Subject = NotificationTemplate.RenderText(options.SubjectTemplate, notification);
-        mail.Body = new TextPart(options.IsHtml ? "html" : "plain")
-        {
-            Text = NotificationTemplate.RenderText(options.BodyTemplate, notification)
-        };
+        foreach (var address in recipients) mail.To.Add(MailboxAddress.Parse(address));
+        mail.Subject = subject;
+        mail.Body = new TextPart(isHtml ? "html" : "plain") { Text = body };
         using var client = new SmtpClient();
-        await client.ConnectAsync(options.Host, options.Port, options.Security, cancellationToken);
+        await client.ConnectAsync(options.Host, options.Port, options.Security, ct);
         if (!string.IsNullOrEmpty(options.Username))
-            await client.AuthenticateAsync(options.Username, options.Password ?? "", cancellationToken);
-        await client.SendAsync(mail, cancellationToken);
-        await client.DisconnectAsync(true, cancellationToken);
+            await client.AuthenticateAsync(options.Username, options.Password ?? "", ct);
+        await client.SendAsync(mail, ct);
+        await client.DisconnectAsync(true, ct);
     }
 }
 public sealed class EmailProviderOptions
@@ -91,18 +99,22 @@ public sealed class EmailProviderOptions
 }
 public static class NotificationTemplate
 {
-    public static string RenderText(string template, Notification notification)
+    public static string RenderHtml(string template, Notification notification) => Render(template, notification, encodeHtml: true);
+    public static string RenderText(string template, Notification notification) => Render(template, notification, encodeHtml: false);
+    private static string Render(string template, Notification notification, bool encodeHtml)
     {
         var values = new Dictionary<string, string>
         {
-            ["title"] = notification.Title, ["message"] = notification.Message,
-            ["source"] = notification.Source, ["id"] = notification.Id.ToString(),
+            ["title"] = notification.Title,
+            ["message"] = notification.Message,
+            ["source"] = notification.Source,
+            ["id"] = notification.Id.ToString(),
             ["createdAt"] = notification.CreatedAt.ToString("O"),
             ["data"] = notification.Data?.GetRawText() ?? "null"
         };
         // Single pass: inserted alert text is never interpreted as another template.
         return System.Text.RegularExpressions.Regex.Replace(template, @"\{\{(title|message|source|id|createdAt|data)\}\}",
-            match => values[match.Groups[1].Value]);
+            match => encodeHtml ? System.Net.WebUtility.HtmlEncode(values[match.Groups[1].Value]) : values[match.Groups[1].Value]);
     }
     public static string RenderJson(string template, Notification notification) =>
         Transform(JsonNode.Parse(template), notification)?.ToJsonString() ?? "null";

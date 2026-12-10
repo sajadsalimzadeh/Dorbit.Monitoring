@@ -1,0 +1,45 @@
+import { useState } from 'react';
+import { Link } from 'react-router-dom';
+import { useAuth } from '../auth';
+import type { DashboardState, QueueItem } from '../types';
+import { Badge, Card, Empty, fmt, Modal, providerNames, ResourceStatus, useResource, when } from '../ui';
+
+export function MessageDetail({ item, onClose }: { item: QueueItem; onClose: () => void }) {
+  let preview = item.dataPreview;
+  try { if (preview) preview = JSON.stringify(JSON.parse(preview), null, 2); } catch { /* Truncated data remains plain text. */ }
+  return <Modal title="جزئیات پیام" onClose={onClose}><h3>{item.title} <Badge status={item.status}/>{item.isTest && <span className="chip test-chip">تست</span>}</h3>
+    <dl className="detail-meta">{[['شناسه', item.id], ['منبع', item.source], ['ورود به صف', when(item.createdAt)], ['شروع ارسال', when(item.startedAt)], ['پایان پردازش', when(item.completedAt)]].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+    <p className="detail-message">{item.message}</p>{item.previewTruncated && <p className="helper">پیش‌نمایش کوتاه شده است؛ پیام اصلی کامل ارسال می‌شود.</p>}{item.error && <p className="error-text">{item.error}</p>}
+    <h3>نتیجهٔ مقصدها</h3>{item.deliveries.map(delivery => <div key={delivery.type} className="delivery-detail"><div className="delivery-top"><b>{providerNames[delivery.type] ?? delivery.type}</b><Badge status={delivery.status}/></div>{delivery.attempts.length ? delivery.attempts.map(attempt => <div className="attempt" key={attempt.number}><span>تلاش {fmt(attempt.number)} · {when(attempt.startedAt)}</span> <Badge status={attempt.status}/>{attempt.error && <span className="chip bad" dir="ltr">{attempt.error}</span>}{attempt.completedAt && <div>پایان: {when(attempt.completedAt)}</div>}{attempt.nextRetryAt && <div>تلاش بعدی: {when(attempt.nextRetryAt)}</div>}</div>) : <p className="helper">هنوز تلاشی ثبت نشده است.</p>}</div>)}
+    {preview && <><h3>دادهٔ پیام</h3><pre className="detail-data">{preview}</pre></>}
+  </Modal>;
+}
+export function QueueTable({ items, allItems = items }: { items: QueueItem[]; allItems?: QueueItem[] }) {
+  const [detail, setDetail] = useState<QueueItem | null>(null);
+  return <>{items.length ? <div className="table-scroll"><table><thead><tr><th>پیام / منبع</th><th>مقصدها</th><th>وضعیت</th><th>زمان ورود</th><th className="table-actions">عملیات</th></tr></thead><tbody>{items.map(item => <tr key={item.id}><td><div className="message-title" title={item.title}>{item.title}{item.isTest && <span className="chip test-chip">تست</span>}</div><div className="source">{item.source}</div></td><td>{item.deliveries.map(delivery => providerNames[delivery.type] ?? delivery.type).join(' · ')}</td><td><Badge status={item.status}/></td><td>{when(item.createdAt)}</td><td className="table-actions"><button className="table-action" onClick={() => setDetail(item)}>جزئیات</button></td></tr>)}</tbody></table></div> : <Empty>پیامی با این شرایط وجود ندارد.</Empty>}
+    {detail && <MessageDetail item={allItems.find(item => item.id === detail.id) ?? detail} onClose={() => setDetail(null)}/>}
+  </>;
+}
+export function OverviewPage() {
+  const { can } = useAuth(), resource = useResource<DashboardState>('/state?page=overview');
+  const q = resource.data?.queue;
+  return <><ResourceStatus {...resource}/>{q && <><div className="stats-grid">{[['منتظر ارسال', q.waiting, 'پیام در صف انتظار', ''], ['در حال ارسال', q.processing, 'پیام در حال پردازش', ''], ['ارسال موفق', q.delivered, 'تمام مقصدها موفق', 'good'], ['ارسال ناموفق', q.failed, 'شامل موفقیت جزئی', 'bad']].map(([title, count, note, color]) => <div className={`stat ${color}`} key={title}><div className="stat-top">{title}</div><strong>{fmt(Number(count))}</strong><small>{note}</small></div>)}</div>
+    <div className="overview-grid"><Card title="جریان صف" note="پیام‌های پذیرفته‌شده در این اجرای برنامه" action={<span className="chip neutral">LIVE</span>}><div className="flow-steps">{[['پذیرفته‌شده', q.accepted], ['پایان‌یافته', q.delivered + q.failed], ['ردشده؛ صف پر', q.rejected]].map(([label, value]) => <div className="flow-step" key={label}><b>{fmt(Number(value))}</b><span>{label}</span></div>)}</div><div className="capacity-label"><span>اشغال صف انتظار</span><strong>{fmt(q.waiting)} / {fmt(q.capacity)}</strong></div><progress value={q.waiting} max={q.capacity}/><p className="helper">شروع این اجرا: {when(q.startedAt)} · پردازش پیام‌ها به ترتیب صف</p></Card>
+      <Card title="مقصدهای ارسال" note="وضعیت تنظیمات providerها" action={can('tests.view') && <Link className="text-button" to="/tests">آزمایش ارسال</Link>}>{resource.data?.providers?.map(provider => <div className="provider-row" key={provider.type}><div className="provider-name"><span className="provider-logo">{(providerNames[provider.type] ?? provider.type).slice(0, 2)}</span><div><b>{providerNames[provider.type] ?? provider.type}</b><small>{fmt(provider.maxAttempts)} تلاش · مهلت {provider.timeout}</small></div></div><div><span className={`chip ${provider.enabled ? 'good' : 'neutral'}`}>{provider.enabled ? 'فعال' : 'غیرفعال'}</span>{can('tests.providers') && <Link className="text-button" to={`/tests?provider=${encodeURIComponent(provider.type)}`}>تست</Link>}</div></div>)}</Card>
+    </div>{can('queue.view') && <Card title="آخرین فعالیت‌ها" note="منتظرها، ارسال جاری و آخرین نتیجه‌ها" action={<Link className="text-button" to="/queue">مشاهدهٔ صف</Link>}><QueueTable items={q.items.slice(0, 7)} allItems={q.items}/></Card>}</>}</>;
+}
+export function QueuePage() {
+  const resource = useResource<DashboardState>('/state?page=queue');
+  const [query, setQuery] = useState(''), [status, setStatus] = useState('all'), [page, setPage] = useState(1);
+  const q = resource.data?.queue;
+  const items = (q?.items ?? []).filter(item => (status === 'all' || item.status === status) && `${item.id} ${item.title} ${item.source} ${item.message}`.toLowerCase().includes(query.trim().toLowerCase()));
+  const total = Math.max(1, Math.ceil(items.length / 25)), current = Math.min(page, total);
+  return <><ResourceStatus {...resource}/>{q && <Card title="صف و تاریخچهٔ ارسال" note={`تمام پیام‌های فعال و حداکثر ${fmt(q.historyLimit)} پیام پایان‌یافته؛ اطلاعات با ری‌استارت پاک می‌شود.`} action={<span className="chip neutral">{fmt(items.length)} پیام</span>}>
+    <div className="filters"><label className="search-label" htmlFor="queue-search">جستجو<input id="queue-search" value={query} onChange={event => { setQuery(event.target.value); setPage(1); }} placeholder="عنوان، شناسه یا منبع پیام…" type="search"/></label><label htmlFor="queue-filter">وضعیت<select id="queue-filter" value={status} onChange={event => { setStatus(event.target.value); setPage(1); }}>{[['all', 'همهٔ وضعیت‌ها'], ['Queued', 'منتظر ارسال'], ['Processing', 'در حال ارسال'], ['Delivered', 'موفق'], ['Failed', 'ناموفق'], ['PartialFailure', 'موفقیت جزئی'], ['Interrupted', 'متوقف‌شده']].map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label></div>
+    <QueueTable items={items.slice((current - 1) * 25, current * 25)} allItems={q.items}/><div className="pagination"><button className="secondary" disabled={current <= 1} onClick={() => setPage(current - 1)}>قبلی</button><span>صفحهٔ {fmt(current)} از {fmt(total)}</span><button className="secondary" disabled={current >= total} onClick={() => setPage(current + 1)}>بعدی</button></div>
+  </Card>}</>;
+}
+export function ServicesPage() {
+  const { can } = useAuth(), resource = useResource<DashboardState>('/state?page=services');
+  return <><ResourceStatus {...resource}/><div className="banner info">interval، timeout، threshold و مقصدها از تنظیمات سرویس خوانده می‌شوند. تغییر تنظیمات با ری‌استارت برنامه اعمال می‌شود.</div><div className="services-grid">{resource.data?.checks?.map(check => <section className="card service-card" key={check.index}><div className="service-top"><h2>{check.type}</h2><span className={`chip ${check.enabled ? 'good' : 'neutral'}`}>{check.enabled ? 'فعال' : 'غیرفعال'}</span></div><dl className="service-details">{[['فاصلهٔ بررسی', check.interval], ['مهلت اجرا', check.timeout], ['آستانه', check.threshold ? `${fmt(Number(check.threshold))} پیامک` : '—'], ['فاصلهٔ یادآوری', check.reminderInterval ?? '—'], ['مقصدها', (check.types ?? []).map(type => providerNames[type] ?? type).join('، ')], ['اجرای بعدی', when(check.run?.nextRun)]].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl><div className="service-result">{check.run ? <><Badge status={check.run.running ? 'Running' : check.run.outcome}/><p>آخرین شروع: {when(check.run.lastStarted)}</p><p>آخرین پایان: {when(check.run.lastCompleted)}</p>{check.run.error && <p className="error-text">{check.run.error}</p>}</> : <p className="muted">{check.enabled ? 'هنوز اجرایی ثبت نشده است.' : 'زمان‌بندی غیرفعال است؛ تست دستی در دسترس است.'}</p>}</div>{check.canSimulate && can('tests.credit') && <Link className="secondary" to={`/tests?check=${check.index}`}>آزمایش با اعتبار دلخواه</Link>}</section>)}</div>{resource.data?.checks?.length === 0 && <Empty>سرویس پس‌زمینه‌ای تعریف نشده است.</Empty>}</>;
+}

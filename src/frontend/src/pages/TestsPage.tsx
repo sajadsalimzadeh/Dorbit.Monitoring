@@ -1,0 +1,44 @@
+import { useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { useAuth } from '../auth';
+import type { CreditResult, DashboardState } from '../types';
+import { Actions, AsyncForm, Badge, Card, field, fmt, providerNames, ResourceStatus, useResource, when } from '../ui';
+import { MessageDetail } from './MonitoringPages';
+
+const samplePayload = JSON.stringify({ title: 'Grafana test alert', status: 'firing', commonAnnotations: { summary: 'این یک هشدار آزمایشی از داشبورد Dorbit است.' }, alerts: [{ status: 'firing', labels: { alertname: 'DashboardTest', instance: 'test-node' }, annotations: { summary: 'Sample alert' } }] }, null, 2);
+function parseJson(text: string, optional = false): unknown { if (!text.trim() && optional) return null; try { return JSON.parse(text); } catch { throw new Error('دادهٔ JSON معتبر نیست.'); } }
+export function TestsPage() {
+  const { client, can } = useAuth(), resource = useResource<DashboardState>('/state?page=tests');
+  const [params] = useSearchParams();
+  const [sent, setSent] = useState<Record<string, string>>({}), [detail, setDetail] = useState<string | null>(null);
+  const [creditResult, setCreditResult] = useState<CreditResult | null>(null), [logResult, setLogResult] = useState<{ id: string; enabled: boolean } | null>(null);
+  const [checkIndex, setCheckIndex] = useState(params.get('check') ?? '');
+  const [advance, setAdvance] = useState('0'), [reset, setReset] = useState(false);
+  const state = resource.data;
+  const checks = state?.checks?.filter(check => check.canSimulate) ?? [];
+  const selectedCheck = checks.find(check => String(check.index) === checkIndex) ?? checks[0];
+  const activeDetail = state?.queue?.items.find(item => item.id === detail);
+  async function send(path: string, data: unknown, key: string) { const result = await client.request<{ id: string }>(path, data); setSent(value => ({ ...value, [key]: result.id })); resource.reload(); }
+  function result(key: string) {
+    const id = sent[key]; if (!id) return null;
+    const item = state?.queue?.items.find(item => item.id === id);
+    return <div className="form-result result-box" role="status"><b>پیام در صف پذیرفته شد {item && <Badge status={item.status}/>}</b><span dir="ltr">{id}</span>{can('queue.view') && (item ? <button className="text-button" onClick={() => setDetail(id)}>مشاهدهٔ تلاش‌های ارسال</button> : <Link className="text-button" to="/queue">مشاهدهٔ صف</Link>)}</div>;
+  }
+  return <><ResourceStatus {...resource}/><div className="banner info"><b>ارسال واقعی است.</b> پیام‌های آزمایشی به مقصدهای تنظیم‌شده ارسال می‌شوند و با برچسب «تست» در صف دیده می‌شوند.</div>
+    {state && <><div className="test-grid">{can('tests.providers') && <Card title="تست ارسال به مقصدها" note="عنوان، متن و دادهٔ دلخواه را از مسیر واقعی صف ارسال کنید."><AsyncForm onSubmit={async data => { const types = data.getAll('provider').map(String); if (!types.length) throw new Error('حداقل یک مقصد را انتخاب کنید.'); await send('/test/providers', { title: field(data, 'title'), message: field(data, 'message'), types, data: parseJson(field(data, 'data'), true) }, 'provider'); }}>
+      <fieldset><legend>مقصدهای تست</legend><div className="provider-options">{state.providers?.map(provider => <label className="provider-option" key={provider.type}><input name="provider" type="checkbox" value={provider.type} defaultChecked={params.has('provider') ? params.get('provider') === provider.type : provider.enabled}/>{providerNames[provider.type] ?? provider.type}{!provider.enabled && <small>غیرفعال</small>}</label>)}</div></fieldset>
+      <label htmlFor="test-title">عنوان پیام</label><input id="test-title" name="title" defaultValue="تست ارسال Dorbit" required maxLength={500}/>
+      <label htmlFor="test-message">متن پیام</label><textarea id="test-message" name="message" defaultValue="این یک پیام آزمایشی از داشبورد مانیتورینگ است." rows={3} required maxLength={4000}/>
+      <label htmlFor="test-data">دادهٔ JSON (اختیاری)</label><textarea id="test-data" name="data" className="code" dir="ltr" defaultValue={'{"test":true,"origin":"dashboard"}'} rows={3}/><Actions submit="ارسال واقعی به مقصدهای انتخاب‌شده"/>
+    </AsyncForm>{result('provider')}</Card>}
+    {can('tests.grafana') && <Card title="تست هشدار Grafana" note="payload نمونه را تغییر دهید؛ استخراج متن و routing مثل ورودی Grafana انجام می‌شود."><AsyncForm onSubmit={data => send('/test/grafana', { payload: parseJson(field(data, 'payload')) }, 'grafana')}><label htmlFor="grafana-payload">محتوای هشدار</label><textarea id="grafana-payload" name="payload" className="code" dir="ltr" rows={14} required defaultValue={samplePayload}/><p className="helper">مقصدها طبق تنظیمات Grafana: {(state.grafanaTypes ?? []).map(type => providerNames[type] ?? type).join('، ') || 'providerهای فعال'}</p><Actions submit="ارسال واقعی هشدار نمونه"/></AsyncForm>{result('grafana')}</Card>}</div>
+    {can('tests.credit') && <Card title="آزمایش اعتبار و یادآوری" note="اعتبار دلخواه وارد کنید؛ به API ملی‌پیامک درخواستی فرستاده نمی‌شود. ارسال به مقصدها واقعی است."><AsyncForm onSubmit={async data => {
+      const result = await client.request<CreditResult>('/test/credit', { checkIndex: Number(field(data, 'check')), credit: Number(field(data, 'credit')), advanceMinutes: Number(field(data, 'advance')), reset: data.has('reset') }); setCreditResult(result); setAdvance('0'); setReset(false); resource.reload();
+    }}><div className="credit-fields"><div><label htmlFor="credit-check">بررسی موردنظر</label><select id="credit-check" name="check" value={selectedCheck?.index ?? ''} required onChange={event => { setCheckIndex(event.target.value); setCreditResult(null); }}>{checks.map(check => <option value={check.index} key={check.index}>{check.type} · {fmt(check.index + 1)}{!check.enabled && ' (غیرفعال)'}</option>)}</select></div><div><label htmlFor="credit-value">اعتبار ساختگی (تعداد پیامک)</label><input id="credit-value" name="credit" type="number" min={0} step="0.01" defaultValue={150} required/></div><div><label htmlFor="credit-advance">جلو بردن ساعت تست (دقیقه)</label><input id="credit-advance" name="advance" type="number" min={0} max={525600} value={advance} onChange={event => setAdvance(event.target.value)} required/></div></div>
+      <p className="helper">{selectedCheck ? `آستانه: ${fmt(Number(selectedCheck.threshold))} پیامک · یادآوری: ${selectedCheck.reminderInterval} · مقصدها: ${(selectedCheck.types ?? []).map(type => providerNames[type] ?? type).join('، ')} · ساعت تست مستقل از سرویس اصلی است.` : 'بررسی MeliPayamakCredit در تنظیمات تعریف نشده است.'}</p>
+      <label className="check-label"><input type="checkbox" name="reset" checked={reset} onChange={event => setReset(event.target.checked)}/>شروع سناریوی جدید و پاک‌کردن یادآوری تست</label><div className="dialog-actions"><button className="primary" disabled={!checks.length}>بررسی اعتبار ساختگی</button></div>
+    </AsyncForm>{creditResult && <div className="form-result result-box" role="status"><Badge status={creditResult.status}/><p>{creditResult.status === 'Healthy' ? 'اعتبار کافی است؛ پیامی تولید نشد.' : creditResult.status === 'Suppressed' ? 'هنوز زمان یادآوری نرسیده است؛ هشدار تکراری ارسال نشد.' : 'اعتبار کمتر از آستانه است؛ هشدار وارد صف شد.'}</p><dl><dt>ساعت سناریو</dt><dd>{when(creditResult.evaluatedAt)}</dd><dt>اعتبار / آستانه</dt><dd>{fmt(creditResult.credit)} / {fmt(creditResult.threshold)}</dd><dt>موعد یادآوری بعدی</dt><dd>{when(creditResult.nextReminderAt)}</dd></dl>{creditResult.notificationId && can('queue.view') && <Link className="text-button" to="/queue">مشاهدهٔ نتیجهٔ ارسال</Link>}</div>}<div className="scenario-guide"><b>سناریوی پیشنهادی</b><span>۱۵۰: هشدار اولیه</span><span>۱۵۰ دوباره: جلوگیری از تکرار</span><span>جلو بردن زمان: یادآوری</span><span>۳۰۰ سپس ۱۵۰: افت مجدد</span></div></Card>}
+    {can('tests.log') && <Card className="log-card" title="تست مسیر لاگ" note="رویداد آزمایشی با شناسهٔ یکتا تولید و در فایل یا Seq جستجو کنید."><p className="helper">کنسول: {state.logging?.consoleEnabled ? 'فعال' : 'غیرفعال'} · فایل: {state.logging?.fileEnabled ? 'فعال' : 'غیرفعال'} · Seq: {state.logging?.seqEnabled ? 'فعال' : 'غیرفعال'}</p><AsyncForm onSubmit={async data => { setLogResult(await client.request('/test/log', { level: field(data, 'level') })); }}><label htmlFor="log-level">سطح رویداد</label><select id="log-level" name="level"><option>Warning</option><option>Error</option><option value="LifecycleInformation">Information سرویس</option></select><Actions submit="تولید لاگ آزمایشی"/></AsyncForm>{logResult && <div className="form-result result-box" role="status"><b>{logResult.enabled ? 'رویداد آزمایشی به مسیر لاگ فرستاده شد.' : 'این سطح رویداد طبق تنظیمات فعلی فیلتر می‌شود.'}</b><span dir="ltr">{logResult.id}</span></div>}</Card>}</>}
+    {activeDetail && can('queue.view') && <MessageDetail item={activeDetail} onClose={() => setDetail(null)}/>}
+  </>;
+}
